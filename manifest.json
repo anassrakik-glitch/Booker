@@ -1,0 +1,9 @@
+{
+  "name": "Boîtes à livres autour de moi",
+  "short_name": "Boîtes à livres",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#10302e",
+  "theme_color": "#10302e",
+  "icons": [{"src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any"}]
+}

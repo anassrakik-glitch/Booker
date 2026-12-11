@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Boîtes à livres autour de moi</title>
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#10302e">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@400;600;800&family=Source+Serif+4:ital,wght@0,400;0,600;1,400&display=swap" rel="stylesheet">
+<style>
+:root{
+  --ink:#10302e; --paper:#f3f6f4; --card:#ffffff; --line:#cfdad5;
+  --stamp:#f0b429; --brick:#b4412f; --muted:#5b6f6a;
+  --sans:"Bricolage Grotesque",system-ui,sans-serif; --serif:"Source Serif 4",Georgia,serif;
+}
+@media (prefers-color-scheme:dark){
+  :root{--ink:#e6f0ec; --paper:#0f1f1e; --card:#162a28; --line:#2c4643; --muted:#93aaa4;}
+}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{font-family:var(--sans);background:var(--paper);color:var(--ink);display:flex;flex-direction:column;
+  padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+header{padding:12px 14px 10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;border-bottom:2px solid var(--ink)}
+h1{font-size:1.15rem;font-weight:800;margin:0;letter-spacing:-.01em;flex:1 1 100%}
+form.search{display:flex;gap:6px;flex:1 1 100%}
+input,button{font:inherit;color:inherit}
+input{flex:1;min-width:0;padding:9px 11px;border:1.5px solid var(--ink);border-radius:6px;background:var(--card)}
+button{cursor:pointer;padding:9px 12px;border:1.5px solid var(--ink);border-radius:6px;background:var(--stamp);color:#10302e;font-weight:600}
+button.ghost{background:transparent;color:var(--ink)}
+button:focus-visible,input:focus-visible,a:focus-visible{outline:3px solid var(--brick);outline-offset:2px}
+#map{flex:1 1 55%;min-height:200px;z-index:0}
+#panel{flex:1 1 45%;overflow:auto;padding:14px;border-top:2px solid var(--ink);background:var(--card)}
+.status{color:var(--muted);font-size:.9rem;margin:0 0 8px}
+.pin{width:26px;height:26px;border-radius:5px 5px 5px 0;background:var(--stamp);border:2px solid #10302e;
+  display:grid;place-items:center;font-size:14px;transform:translate(-3px,-26px)}
+.pin.has{background:var(--brick);color:#fff}
+.pin.sel{outline:3px solid #10302e}
+h2{margin:0 0 2px;font-size:1.2rem}
+.addr{color:var(--muted);margin:0 0 10px;font-size:.92rem}
+.books{list-style:none;margin:0 0 12px;padding:0}
+.books li{display:flex;justify-content:space-between;gap:8px;align-items:baseline;padding:8px 0;border-bottom:1px solid var(--line)}
+.books .t{font-family:var(--serif);font-weight:600}
+.books .a{font-family:var(--serif);font-style:italic;color:var(--muted);font-size:.92rem}
+.books .w{font-size:.78rem;color:var(--muted)}
+.empty{font-family:var(--serif);color:var(--muted);margin:0 0 12px}
+.add{display:grid;grid-template-columns:1fr 1fr auto;gap:6px;margin-bottom:12px}
+.row{display:flex;gap:8px;flex-wrap:wrap}
+a.btn{display:inline-block;padding:9px 12px;border:1.5px solid var(--ink);border-radius:6px;color:var(--ink);text-decoration:none;font-weight:600}
+.note{font-size:.8rem;color:var(--muted);margin-top:12px}
+@media (min-width:820px){
+  body{flex-direction:row;flex-wrap:wrap}
+  header{flex:1 1 100%}
+  #map{flex:1 1 60%;height:calc(100% - 96px)}
+  #panel{flex:0 0 380px;border-top:0;border-left:2px solid var(--ink);height:calc(100% - 96px)}
+}
+</style>
+</head>
+<body>
+<header>
+  <h1>Boîtes à livres autour de moi</h1>
+  <form class="search" id="searchForm">
+    <input id="q" type="search" placeholder="Ville ou adresse" aria-label="Ville ou adresse" autocomplete="off">
+    <button type="submit">Chercher</button>
+    <button type="button" class="ghost" id="locate">Autour de moi</button>
+  </form>
+</header>
+<div id="map" role="application" aria-label="Carte des boîtes à livres"></div>
+<section id="panel" aria-live="polite">
+  <p class="status" id="status">Zoome sur ta ville pour voir les boîtes à livres.</p>
+  <div id="detail"></div>
+</section>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+(function(){
+  // === Configuration : remplis ces deux valeurs pour activer le partage entre utilisateurs ===
+  var CONFIG = { SUPABASE_URL: "", SUPABASE_KEY: "" };
+  var REMOTE = !!(CONFIG.SUPABASE_URL && CONFIG.SUPABASE_KEY);
+  var KEY = "bal-contents-v2";
+  var STALE_DAYS = 21;
+  var boxes = {}, markers = {}, cache = {}, selected = null, loadTimer = null, controller = null;
+
+  function readStore(){ try { return JSON.parse(localStorage.getItem(KEY) || "{}"); } catch(e){ return {}; } }
+  function writeStore(s){ try { localStorage.setItem(KEY, JSON.stringify(s)); } catch(e){} }
+  function esc(s){ return String(s).replace(/[&<>"']/g, function(c){ return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]; }); }
+
+  function api(path, opts){
+    opts = opts || {};
+    opts.headers = Object.assign({
+      apikey: CONFIG.SUPABASE_KEY, Authorization: "Bearer " + CONFIG.SUPABASE_KEY,
+      "Content-Type": "application/json", Prefer: "return=representation"
+    }, opts.headers || {});
+    return fetch(CONFIG.SUPABASE_URL + "/rest/v1/" + path, opts).then(function(r){
+      if (!r.ok) throw new Error(r.status);
+      return r.status === 204 ? null : r.json();
+    });
+  }
+
+  function items(id){ return cache[id] || []; }
+
+  function loadReports(ids){
+    if (!ids.length) return Promise.resolve();
+    if (!REMOTE){
+      var s = readStore();
+      ids.forEach(function(id){ cache[id] = s[id] || []; });
+      return Promise.resolve();
+    }
+    return api("reports?select=id,box_id,title,author,created_at&taken_at=is.null&order=created_at.desc&box_id=in.(" + ids.join(",") + ")")
+      .then(function(rows){
+        ids.forEach(function(id){ cache[id] = []; });
+        rows.forEach(function(r){
+          cache[r.box_id].push({id:r.id, t:r.title, a:r.author || "", ts:new Date(r.created_at).getTime()});
+        });
+      });
+  }
+
+  function addReport(boxId, title, author){
+    if (!REMOTE){
+      var s = readStore(); s[boxId] = s[boxId] || [];
+      var it = {id:Date.now(), t:title, a:author, ts:Date.now()};
+      s[boxId].unshift(it); writeStore(s);
+      cache[boxId] = s[boxId]; return Promise.resolve();
+    }
+    return api("reports", {method:"POST", body:JSON.stringify({box_id:boxId, title:title, author:author || null})})
+      .then(function(rows){
+        var r = rows[0];
+        cache[boxId] = [{id:r.id, t:r.title, a:r.author || "", ts:new Date(r.created_at).getTime()}].concat(items(boxId));
+      });
+  }
+
+  function takeReport(boxId, itemId){
+    if (!REMOTE){
+      var s = readStore();
+      s[boxId] = (s[boxId] || []).filter(function(i){ return i.id !== itemId; });
+      writeStore(s); cache[boxId] = s[boxId]; return Promise.resolve();
+    }
+    return api("reports?id=eq." + itemId, {method:"PATCH", body:JSON.stringify({taken_at:new Date().toISOString()})})
+      .then(function(){ cache[boxId] = items(boxId).filter(function(i){ return i.id !== itemId; }); });
+  }
+
+  var map = L.map("map", {zoomControl:true}).setView([46.6, 2.5], 6);
+  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+    maxZoom: 19,
+    attribution: "&copy; contributeurs <a href='https://www.openstreetmap.org/copyright'>OpenStreetMap</a>"
+  }).addTo(map);
+
+  function setStatus(t){ document.getElementById("status").textContent = t; }
+
+  function icon(id){
+    var has = items(id).length > 0, sel = id === selected;
+    return L.divIcon({className:"", iconSize:[26,26],
+      html:'<div class="pin'+(has?' has':'')+(sel?' sel':'')+'" aria-hidden="true">'+(has?'\uD83D\uDCD6':'')+'</div>'});
+  }
+  function refreshIcons(){ Object.keys(markers).forEach(function(id){ markers[id].setIcon(icon(+id)); }); }
+
+  function load(){
+    if (map.getZoom() < 12){ setStatus("Zoome un peu plus pour afficher les boîtes."); return; }
+    var b = map.getBounds();
+    var q = '[out:json][timeout:20];node["amenity"="public_bookcase"](' +
+      [b.getSouth(), b.getWest(), b.getNorth(), b.getEast()].join(",") + ');out 300;';
+    if (controller) controller.abort();
+    controller = new AbortController();
+    setStatus("Recherche des boîtes...");
+    fetch("https://overpass-api.de/api/interpreter?data=" + encodeURIComponent(q), {signal: controller.signal})
+      .then(function(r){ if(!r.ok) throw new Error(r.status); return r.json(); })
+      .then(function(d){
+        var fresh = d.elements.filter(function(n){ return !boxes[n.id]; });
+        fresh.forEach(function(n){ boxes[n.id] = {id:n.id, lat:n.lat, lon:n.lon, tags:n.tags || {}}; });
+        return loadReports(fresh.map(function(n){ return n.id; })).then(function(){
+          fresh.forEach(function(n){
+            var m = L.marker([n.lat, n.lon], {icon: icon(n.id), keyboard:true, title:"Boîte à livres"}).addTo(map);
+            m.on("click", function(){ select(n.id); });
+            markers[n.id] = m;
+          });
+          setStatus(d.elements.length + " boîte(s) dans cette zone.");
+        });
+      })
+      .catch(function(e){
+        if (e.name === "AbortError") return;
+        setStatus("Impossible de charger les boîtes. Réessaie dans un instant.");
+      });
+  }
+  map.on("moveend", function(){ clearTimeout(loadTimer); loadTimer = setTimeout(load, 500); });
+
+  function select(id){
+    var old = selected; selected = id;
+    if (old && markers[old]) markers[old].setIcon(icon(old));
+    markers[id].setIcon(icon(id));
+    render();
+  }
+
+  function render(){
+    var el = document.getElementById("detail");
+    if (!selected){ el.innerHTML = ""; return; }
+    var id = selected, b = boxes[id], t = b.tags;
+    var addr = [t["addr:housenumber"], t["addr:street"], t["addr:city"]].filter(Boolean).join(" ");
+    var list = items(id), now = Date.now();
+    var html = "<h2>"+esc(t.name || "Boîte à livres")+"</h2><p class='addr'>"+esc(addr || "Adresse non renseignée")+"</p>";
+    if (t.description) html += "<p class='addr'>"+esc(t.description)+"</p>";
+    if (list.length){
+      html += "<ul class='books'>" + list.map(function(it){
+        var days = Math.floor((now - it.ts) / 86400000);
+        var when = days < 1 ? "signalé aujourd'hui" : "signalé il y a " + days + " j";
+        var stale = days >= STALE_DAYS ? " (ancien, peut-être parti)" : "";
+        return "<li><span><span class='t'>"+esc(it.t)+"</span>"+(it.a?"<br><span class='a'>"+esc(it.a)+"</span>":"")+
+          "<br><span class='w'>"+when+stale+"</span></span>"+
+          "<button class='ghost' data-take='"+it.id+"'>Pris</button></li>";
+      }).join("") + "</ul>";
+    } else {
+      html += "<p class='empty'>Aucun livre signalé ici pour l'instant. Si tu passes devant, ajoute ce que tu vois.</p>";
+    }
+    html += "<form class='add' id='addForm'><input id='bt' placeholder='Titre' required maxlength='200' aria-label='Titre'>"+
+      "<input id='ba' placeholder='Auteur' maxlength='200' aria-label='Auteur'><button type='submit'>Ajouter</button></form>"+
+      "<div class='row'><a class='btn' target='_blank' rel='noopener' href='https://www.google.com/maps/dir/?api=1&destination="+b.lat+","+b.lon+"'>Itinéraire</a></div>"+
+      (REMOTE ? "" : "<p class='note'>Mode local : les signalements restent dans ce navigateur. Renseigne CONFIG dans le code pour les partager.</p>");
+    el.innerHTML = html;
+
+    document.getElementById("addForm").addEventListener("submit", function(e){
+      e.preventDefault();
+      var title = document.getElementById("bt").value.trim();
+      if (!title) return;
+      addReport(id, title, document.getElementById("ba").value.trim())
+        .then(function(){ markers[id].setIcon(icon(id)); render(); })
+        .catch(function(){ setStatus("Ajout impossible pour le moment. Réessaie."); });
+    });
+    el.querySelectorAll("[data-take]").forEach(function(btn){
+      btn.addEventListener("click", function(){
+        takeReport(id, +btn.dataset.take)
+          .then(function(){ markers[id].setIcon(icon(id)); render(); })
+          .catch(function(){ setStatus("Action impossible pour le moment. Réessaie."); });
+      });
+    });
+  }
+
+  document.getElementById("searchForm").addEventListener("submit", function(e){
+    e.preventDefault();
+    var q = document.getElementById("q").value.trim(); if (!q) return;
+    setStatus("Recherche du lieu...");
+    fetch("https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=fr&q=" + encodeURIComponent(q))
+      .then(function(r){ return r.json(); })
+      .then(function(r){
+        if (!r.length){ setStatus("Lieu introuvable. Essaie avec le nom de la ville."); return; }
+        map.setView([+r[0].lat, +r[0].lon], 14);
+      })
+      .catch(function(){ setStatus("Recherche indisponible pour le moment."); });
+  });
+
+  document.getElementById("locate").addEventListener("click", function(){
+    if (!navigator.geolocation){ setStatus("La localisation n'est pas disponible sur cet appareil."); return; }
+    setStatus("Localisation en cours...");
+    navigator.geolocation.getCurrentPosition(function(p){
+      map.setView([p.coords.latitude, p.coords.longitude], 15);
+    }, function(){ setStatus("Localisation refusée. Autorise-la dans ton navigateur ou cherche une ville."); });
+  });
+
+  if ("serviceWorker" in navigator && location.protocol === "https:"){
+    navigator.serviceWorker.register("sw.js").catch(function(){});
+  }
+})();
+</script>
+</body>
+</html>
