@@ -76,7 +76,7 @@ a.btn{display:inline-block;padding:9px 12px;border:1.5px solid var(--ink);border
 <script>
 (function(){
   // === Configuration : remplis ces deux valeurs pour activer le partage entre utilisateurs ===
-  var CONFIG = { SUPABASE_URL: "https://kleanqntvvxgszcrgiej.supabase.co", SUPABASE_KEY: "sb_publishable_cOMIrxYg4DsUyjRzaWZbsA_AW7RVO1N" };
+  var CONFIG = { SUPABASE_URL: "", SUPABASE_KEY: "" };
   var REMOTE = !!(CONFIG.SUPABASE_URL && CONFIG.SUPABASE_KEY);
   var KEY = "bal-contents-v2";
   var STALE_DAYS = 21;
@@ -88,10 +88,10 @@ a.btn{display:inline-block;padding:9px 12px;border:1.5px solid var(--ink);border
 
   function api(path, opts){
     opts = opts || {};
-    opts.headers = Object.assign({
-      apikey: CONFIG.SUPABASE_KEY, Authorization: "Bearer " + CONFIG.SUPABASE_KEY,
-      "Content-Type": "application/json", Prefer: "return=representation"
-    }, opts.headers || {});
+    var h = {apikey: CONFIG.SUPABASE_KEY, "Content-Type": "application/json", Prefer: "return=representation"};
+    // Les anciennes clés anon (JWT, commencent par eyJ) vont aussi dans Authorization ; les clés sb_publishable_ non.
+    if (CONFIG.SUPABASE_KEY.indexOf("eyJ") === 0) h.Authorization = "Bearer " + CONFIG.SUPABASE_KEY;
+    opts.headers = Object.assign(h, opts.headers || {});
     return fetch(CONFIG.SUPABASE_URL + "/rest/v1/" + path, opts).then(function(r){
       if (!r.ok) throw new Error(r.status);
       return r.status === 204 ? null : r.json();
@@ -155,6 +155,27 @@ a.btn{display:inline-block;padding:9px 12px;border:1.5px solid var(--ink);border
   }
   function refreshIcons(){ Object.keys(markers).forEach(function(id){ markers[id].setIcon(icon(+id)); }); }
 
+  var ENDPOINTS = [
+    "https://overpass-api.de/api/interpreter",
+    "https://overpass.kumi.systems/api/interpreter",
+    "https://overpass.private.coffee/api/interpreter"
+  ];
+  // Essaie chaque serveur Overpass à tour de rôle (ils sont souvent saturés).
+  function overpass(q, signal){
+    var i = 0;
+    function attempt(){
+      return fetch(ENDPOINTS[i] + "?data=" + encodeURIComponent(q), {signal: signal})
+        .then(function(r){ if(!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
+        .catch(function(e){
+          if (e.name === "AbortError") throw e;
+          i++;
+          if (i < ENDPOINTS.length) return attempt();
+          throw e;
+        });
+    }
+    return attempt();
+  }
+
   function load(){
     if (map.getZoom() < 12){ setStatus("Zoome un peu plus pour afficher les boîtes."); return; }
     var b = map.getBounds();
@@ -163,8 +184,7 @@ a.btn{display:inline-block;padding:9px 12px;border:1.5px solid var(--ink);border
     if (controller) controller.abort();
     controller = new AbortController();
     setStatus("Recherche des boîtes...");
-    fetch("https://overpass-api.de/api/interpreter?data=" + encodeURIComponent(q), {signal: controller.signal})
-      .then(function(r){ if(!r.ok) throw new Error(r.status); return r.json(); })
+    overpass(q, controller.signal)
       .then(function(d){
         var fresh = d.elements.filter(function(n){ return !boxes[n.id]; });
         fresh.forEach(function(n){ boxes[n.id] = {id:n.id, lat:n.lat, lon:n.lon, tags:n.tags || {}}; });
@@ -179,7 +199,7 @@ a.btn{display:inline-block;padding:9px 12px;border:1.5px solid var(--ink);border
       })
       .catch(function(e){
         if (e.name === "AbortError") return;
-        setStatus("Impossible de charger les boîtes. Réessaie dans un instant.");
+        setStatus("Impossible de charger les boîtes (" + (e && e.message ? e.message : "erreur réseau") + "). Déplace un peu la carte pour réessayer.");
       });
   }
   map.on("moveend", function(){ clearTimeout(loadTimer); loadTimer = setTimeout(load, 500); });
